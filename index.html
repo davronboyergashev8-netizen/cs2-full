@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D Qirollar Jangi</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{overflow:hidden;background:#000;font-family:'Segoe UI',sans-serif}
+canvas{display:block}
+#hud{position:fixed;top:10px;left:10px;color:#fff;font-size:14px;text-shadow:1px 1px 3px #000;z-index:10;background:rgba(0,0,0,.4);padding:10px 15px;border-radius:8px;border:2px solid #ffd700}
+#hud .enemy{color:#f66}#hud .me{color:#6cf}#hud .lvl{color:#ffd700;font-weight:bold}
+#crosshair{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:24px;height:24px;pointer-events:none;z-index:10}
+#crosshair::before,#crosshair::after{content:'';position:absolute;background:#ffd700}
+#crosshair::before{left:11px;top:0;width:2px;height:24px}
+#crosshair::after{top:11px;left:0;height:2px;width:24px}
+#healthBar{position:fixed;bottom:20px;left:20px;z-index:10;width:250px}
+#healthBar .label{color:#fff;font-size:13px;margin-bottom:4px;text-shadow:1px 1px 3px #000}
+#healthBar .bar{width:100%;height:18px;background:rgba(0,0,0,.6);border:2px solid #ffd700;border-radius:8px;overflow:hidden}
+#healthBar .fill{height:100%;width:100%;background:linear-gradient(90deg,#4f4,#8f8);transition:width .2s}
+#ammo{position:fixed;bottom:20px;right:20px;z-index:10;color:#ffd700;font-size:28px;font-weight:bold;text-shadow:2px 2px 5px #000}
+#ammo small{font-size:14px;color:#fff}
+#message{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);color:#ffd700;font-size:40px;font-weight:bold;text-align:center;text-shadow:0 0 20px #f00,3px 3px 5px #000;z-index:20;display:none;background:rgba(0,0,0,.7);padding:30px 50px;border-radius:15px;border:3px solid #ffd700}
+#message button{padding:12px 30px;font-size:18px;background:#ffd700;border:none;border-radius:8px;cursor:pointer;font-weight:bold}
+#instructions{position:fixed;top:10px;right:10px;color:#fff;font-size:12px;background:rgba(0,0,0,.6);padding:10px 15px;border-radius:8px;z-index:10;line-height:1.6}
+#instructions b{color:#ffd700}
+#startScreen{position:fixed;inset:0;background:linear-gradient(135deg,#1a1a2e,#16213e);display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;z-index:100;text-align:center;padding:20px}
+#startScreen h1{color:#ffd700;font-size:44px;margin-bottom:20px;text-shadow:0 0 20px #ffd700}
+#startScreen p{margin:8px 0;font-size:16px;color:#ccc}
+#startScreen button{margin-top:30px;padding:15px 50px;font-size:22px;font-weight:bold;background:#ffd700;color:#1a1a2e;border:none;border-radius:10px;cursor:pointer;box-shadow:0 0 20px #ffd700}
+#startScreen button:hover{background:#fff}
+</style>
+</head>
+<body>
+
+<div id="startScreen">
+  <h1>⚔️ 3D QIROLLAR JANGI ⚔️</h1>
+  <p>👑 Siz — birinchi qirol. Bot qirollar sizga qarshi!</p>
+  <p>🎯 Hammasini yo'q qiling — keyingi bosqichga o'ting!</p>
+  <p style="margin-top:20px;color:#ffd700">WASD — harakat | Sichqoncha — qarash | Chap klik — otish</p>
+  <p style="color:#ffd700">Avval o'yin oynasini bosing (sichqoncha qulflanadi) | ESC — bo'shatish</p>
+  <button onclick="startGame()">▶ O'YINNI BOSHLASH</button>
+</div>
+
+<div id="hud"></div>
+<div id="crosshair" style="display:none"></div>
+<div id="healthBar" style="display:none"><div class="label">❤️ SALOMATLIK</div><div class="bar"><div class="fill" id="healthFill"></div></div></div>
+<div id="ammo" style="display:none">20 <small>/ 20</small></div>
+<div id="message"></div>
+<div id="instructions" style="display:none"><b>WASD</b> — harakat<br><b>Sichqoncha</b> — qarash<br><b>Chap klik</b> — otish<br><b>ESC</b> — bo'shatish</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+let scene, camera, renderer, player, enemies = [], bullets = [], walls = [];
+let clock, keys = {}, yaw = 0, pitch = 0;
+let playerHP = 100, ammo = 20, maxAmmo = 20, reloading = false, shootCooldown = 0;
+let gameRunning = false, gameOver = false, pointerLocked = false;
+let level = 1, baseWallCount = 0, gun, muzzle, recoil = 0;
+const MAP_SIZE = 60;
+
+// ===== BOSQICH SOZLAMALARI =====
+const SPAWNS = [[-20,-20,0xff4444],[20,-20,0xffaa00],[0,-25,0xaa44ff],[-25,-10,0x44ddaa],[25,-10,0xff44aa]];
+const EXTRA_WALLS = [[-15,-3,1,8],[15,3,1,8],[-5,-15,1,6],[5,15,1,6],[-25,18,6,1],[25,-18,6,1]];
+function levelConfig(n) {
+  return {
+    count: Math.min(5, 1 + n),
+    hp: 100 + (n - 1) * 34,
+    speed: 2.5 + (n - 1) * 0.5,
+    fireDelay: Math.max(35, 60 - (n - 1) * 8),
+    extraWalls: Math.min(EXTRA_WALLS.length, (n - 1) * 2)
+  };
+}
+
+function startGame() {
+  ['startScreen'].forEach(id => document.getElementById(id).style.display = 'none');
+  document.getElementById('crosshair').style.display = 'block';
+  document.getElementById('healthBar').style.display = 'block';
+  document.getElementById('ammo').style.display = 'block';
+  document.getElementById('instructions').style.display = 'block';
+  initThree(); initMap(); initPlayer(); initGun(); setupLevel();
+  gameRunning = true;
+  clock = new THREE.Clock();
+  animate();
+  renderer.domElement.addEventListener('click', () => renderer.domElement.requestPointerLock());
+  document.addEventListener('pointerlockchange', () => { pointerLocked = document.pointerLockElement === renderer.domElement; });
+  document.addEventListener('mousemove', onMouseMove);
+  document.addEventListener('mousedown', onMouseDown);
+  document.addEventListener('keydown', e => keys[e.code] = true);
+  document.addEventListener('keyup', e => keys[e.code] = false);
+}
+
+function initThree() {
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0a0a15);
+  scene.fog = new THREE.Fog(0x0a0a15, 20, 55);
+  camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 1000);
+  scene.add(camera); // qurol kameraga biriktirilgani uchun kerak
+  renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.shadowMap.enabled = true;
+  document.body.appendChild(renderer.domElement);
+  scene.add(new THREE.AmbientLight(0x8888cc, 0.8));
+  const d = new THREE.DirectionalLight(0xffffff, 0.8);
+  d.position.set(20, 40, 20);
+  d.castShadow = true;
+  d.shadow.camera.left = -MAP_SIZE; d.shadow.camera.right = MAP_SIZE;
+  d.shadow.camera.top = MAP_SIZE; d.shadow.camera.bottom = -MAP_SIZE;
+  scene.add(d);
+  addEventListener('resize', () => {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+}
+
+function initMap() {
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(MAP_SIZE, MAP_SIZE), new THREE.MeshStandardMaterial({ color: 0x1a1a30, roughness: .9 }));
+  floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+  const grid = new THREE.GridHelper(MAP_SIZE, 30, 0x333366, 0x222244);
+  grid.position.y = 0.01; scene.add(grid);
+  const wm = new THREE.MeshStandardMaterial({ color: 0x2a2a4a, roughness: .7 }), h = MAP_SIZE / 2;
+  addWall(0, 2, -h, MAP_SIZE, 4, 1, wm); addWall(0, 2, h, MAP_SIZE, 4, 1, wm);
+  addWall(-h, 2, 0, 1, 4, MAP_SIZE, wm); addWall(h, 2, 0, 1, 4, MAP_SIZE, wm);
+  const im = new THREE.MeshStandardMaterial({ color: 0x3a3a6a, roughness: .6 });
+  [[-10,-10,8,1],[10,-10,8,1],[-10,10,8,1],[10,10,8,1],[0,0,6,6],[-20,0,1,10],[20,0,1,10],[0,-20,12,1],[0,20,12,1]]
+    .forEach(w => addWall(w[0], 2, w[1], w[2], 4, w[3], im));
+  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(MAP_SIZE, MAP_SIZE), new THREE.MeshStandardMaterial({ color: 0x08081a, side: THREE.DoubleSide }));
+  ceil.rotation.x = Math.PI / 2; ceil.position.y = 4; scene.add(ceil);
+  baseWallCount = walls.length;
+}
+
+function addWall(x, y, z, w, h, d, mat) {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  mesh.position.set(x, y, z); mesh.castShadow = mesh.receiveShadow = true;
+  scene.add(mesh);
+  walls.push({ mesh, minX: x - w/2, maxX: x + w/2, minZ: z - d/2, maxZ: z + d/2 });
+}
+
+function initPlayer() { player = { pos: new THREE.Vector3(0, 1.7, 25), radius: 0.4, speed: 6 }; }
+
+// ===== QO'LDAGI QUROL =====
+function initGun() {
+  gun = new THREE.Group();
+  const dark = new THREE.MeshStandardMaterial({ color: 0x222222, metalness: .8, roughness: .3 });
+  const grey = new THREE.MeshStandardMaterial({ color: 0x555555, metalness: .6, roughness: .4 });
+  const skin = new THREE.MeshStandardMaterial({ color: 0xffddaa });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.14, 0.5), dark); body.position.set(0, 0, 0);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.4, 10), grey);
+  barrel.rotation.x = Math.PI / 2; barrel.position.set(0, 0.03, -0.4);
+  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.22, 0.1), dark);
+  grip.position.set(0, -0.16, 0.15); grip.rotation.x = 0.25;
+  const hand = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.12, 0.14), skin); hand.position.set(0, -0.2, 0.17);
+  const sight = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.04, 0.03), grey); sight.position.set(0, 0.09, -0.15);
+  muzzle = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), new THREE.MeshBasicMaterial({ color: 0xffcc33 }));
+  muzzle.position.set(0, 0.03, -0.63); muzzle.visible = false;
+  gun.add(body, barrel, grip, hand, sight, muzzle);
+  gun.position.set(0.28, -0.26, -0.55);
+  gun.rotation.y = 0.05;
+  camera.add(gun);
+}
+
+// ===== BOSQICHNI TAYYORLASH =====
+function setupLevel() {
+  const cfg = levelConfig(level);
+  // eski dushman, o'q va qo'shimcha devorlarni tozalash
+  enemies.forEach(e => scene.remove(e.group));
+  enemies = [];
+  bullets.forEach(b => scene.remove(b.mesh)); bullets = [];
+  while (walls.length > baseWallCount) scene.remove(walls.pop().mesh);
+  // yangi qo'shimcha devorlar
+  const em = new THREE.MeshStandardMaterial({ color: 0x5a3a6a, roughness: .6 });
+  for (let i = 0; i < cfg.extraWalls; i++) {
+    const w = EXTRA_WALLS[i]; addWall(w[0], 2, w[1], w[2], 4, w[3], em);
+  }
+  // o'yinchini tiklash
+  player.pos.set(0, 1.7, 25); yaw = 0; pitch = 0;
+  playerHP = 100; ammo = maxAmmo; reloading = false; shootCooldown = 0;
+  updateHealthDisplay(); updateAmmoDisplay();
+  initEnemies(cfg);
+  gameOver = false;
+}
+
+function initEnemies(cfg) {
+  for (let i = 0; i < cfg.count; i++) {
+    const [x, z, color] = SPAWNS[i];
+    const group = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.6, 1.8, 8), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: .3 }));
+    body.position.y = 0.9; body.castShadow = true; group.add(body);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.4, 12, 12), new THREE.MeshStandardMaterial({ color: 0xffddaa }));
+    head.position.y = 2.1; group.add(head);
+    const crown = new THREE.Mesh(new THREE.ConeGeometry(0.5, 0.4, 6), new THREE.MeshStandardMaterial({ color: 0xffd700, emissive: 0xffd700, emissiveIntensity: .5 }));
+    crown.position.y = 2.65; group.add(crown);
+    const eye = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.08, 0.08), new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000 }));
+    eye.position.set(0, 2.1, 0.38); group.add(eye);
+    group.position.set(x, 0, z); scene.add(group);
+
+    const cv = document.createElement('canvas'); cv.width = 128; cv.height = 16;
+    const tex = new THREE.CanvasTexture(cv);
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false }));
+    sprite.scale.set(1.5, 0.2, 1); sprite.position.y = 3.2; group.add(sprite);
+
+    const enemy = { group, pos: new THREE.Vector3(x, 0, z), radius: 0.6, hp: cfg.hp, maxHp: cfg.hp, speed: cfg.speed,
+      fireDelay: cfg.fireDelay, shootCooldown: cfg.fireDelay, alive: true, hpBar: { canvas: cv, ctx: cv.getContext('2d'), tex } };
+    updateHPBar(enemy);
+    enemies.push(enemy);
+  }
+}
+
+function updateHPBar(e) {
+  const { ctx, canvas, tex } = e.hpBar;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#333'; ctx.fillRect(2, 2, canvas.width - 4, canvas.height - 4);
+  const p = Math.max(0, e.hp / e.maxHp);
+  ctx.fillStyle = p > .5 ? '#4f4' : p > .25 ? '#ff4' : '#f44';
+  ctx.fillRect(2, 2, (canvas.width - 4) * p, canvas.height - 4);
+  tex.needsUpdate = true;
+}
+
+// ===== OTISH =====
+function shoot() {
+  if (ammo <= 0 || reloading || shootCooldown > 0 || !gameRunning || gameOver) return;
+  ammo--; shootCooldown = 8; updateAmmoDisplay();
+  recoil = 1; muzzle.visible = true; setTimeout(() => muzzle.visible = false, 50);
+  const flash = new THREE.PointLight(0xffaa00, 3, 5);
+  flash.position.copy(camera.position); scene.add(flash);
+  setTimeout(() => scene.remove(flash), 50);
+
+  const rc = new THREE.Raycaster();
+  rc.setFromCamera(new THREE.Vector2(0, 0), camera); rc.far = 100;
+  let hit = null, dist = Infinity;
+  enemies.forEach(e => {
+    if (!e.alive) return;
+    const h = rc.intersectObjects(e.group.children, true);
+    if (h.length && h[0].distance < dist) { dist = h[0].distance; hit = e; }
+  });
+  const wh = rc.intersectObjects(walls.map(w => w.mesh), false);
+  if (wh.length && wh[0].distance < dist) hit = null;
+
+  if (hit) {
+    hit.hp -= 34; updateHPBar(hit);
+    if (hit.hp <= 0) { hit.alive = false; scene.remove(hit.group); checkWin(); }
+  }
+  if (ammo <= 0) startReload();
+}
+
+function startReload() {
+  if (reloading) return;
+  reloading = true;
+  setTimeout(() => { ammo = maxAmmo; reloading = false; updateAmmoDisplay(); }, 1500);
+}
+function updateAmmoDisplay() { document.getElementById('ammo').innerHTML = (reloading ? '⏳' : ammo) + ' <small>/ ' + maxAmmo + '</small>'; }
+
+function onMouseMove(e) {
+  if (!pointerLocked) return;
+  yaw -= e.movementX * 0.002; pitch -= e.movementY * 0.002;
+  pitch = Math.max(-Math.PI/2 + .01, Math.min(Math.PI/2 - .01, pitch));
+}
+function onMouseDown(e) { if (e.button === 0 && pointerLocked) shoot(); }
+
+function isColliding(x, z, r) {
+  const h = MAP_SIZE / 2 - r;
+  if (x < -h || x > h || z < -h || z > h) return true;
+  for (const w of walls) if (x + r > w.minX && x - r < w.maxX && z + r > w.minZ && z - r < w.maxZ) return true;
+  return false;
+}
+
+function updateEnemies(dt) {
+  enemies.forEach(e => {
+    if (!e.alive) return;
+    const dx = player.pos.x - e.pos.x, dz = player.pos.z - e.pos.z, dist = Math.hypot(dx, dz);
+    e.group.rotation.y = Math.atan2(dx, dz);
+    let mx, mz;
+    if (dist > 8) { mx = dx / dist; mz = dz / dist; }
+    else if (dist < 4) { mx = -dx / dist; mz = -dz / dist; }
+    else { mx = -dz / dist * .7; mz = dx / dist * .7; }
+    const nx = e.pos.x + mx * e.speed * dt, nz = e.pos.z + mz * e.speed * dt;
+    if (!isColliding(nx, e.pos.z, e.radius)) e.pos.x = nx;
+    if (!isColliding(e.pos.x, nz, e.radius)) e.pos.z = nz;
+    e.group.position.set(e.pos.x, 0, e.pos.z);
+    e.shootCooldown -= dt * 60;
+    if (dist < 30 && e.shootCooldown <= 0 && hasLineOfSight(e.pos, player.pos)) {
+      enemyShoot(e);
+      e.shootCooldown = e.fireDelay + Math.random() * 40;
+    }
+  });
+}
+
+function hasLineOfSight(a, b) {
+  for (let i = 1; i < 20; i++) {
+    const t = i / 20, x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
+    for (const w of walls) if (x > w.minX && x < w.maxX && z > w.minZ && z < w.maxZ) return false;
+  }
+  return true;
+}
+
+function enemyShoot(e) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(0.15, 8, 8), new THREE.MeshStandardMaterial({ color: 0xff4400, emissive: 0xff4400, emissiveIntensity: 2 }));
+  m.position.set(e.pos.x, 1.5, e.pos.z); scene.add(m);
+  const dx = player.pos.x - e.pos.x, dz = player.pos.z - e.pos.z, len = Math.hypot(dx, dz);
+  const sx = dx / len + (Math.random() - .5) * .08, sz = dz / len + (Math.random() - .5) * .08, sl = Math.hypot(sx, sz);
+  bullets.push({ mesh: m, vx: sx / sl * 20, vz: sz / sl * 20, life: 2 });
+}
+
+function updateBullets(dt) {
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i], p = b.mesh.position;
+    p.x += b.vx * dt; p.z += b.vz * dt; b.life -= dt;
+    let dead = b.life <= 0;
+    for (const w of walls) if (p.x > w.minX && p.x < w.maxX && p.z > w.minZ && p.z < w.maxZ) { dead = true; break; }
+    if (!dead && Math.hypot(p.x - player.pos.x, p.z - player.pos.z) < player.radius + .3) {
+      playerHP -= 8; updateHealthDisplay(); dead = true;
+      if (playerHP <= 0) { playerHP = 0; updateHealthDisplay(); gameOverLose(); }
+    }
+    if (dead) { scene.remove(b.mesh); bullets.splice(i, 1); }
+  }
+}
+
+function updateHealthDisplay() {
+  const pct = Math.max(0, playerHP), f = document.getElementById('healthFill');
+  f.style.width = pct + '%';
+  f.style.background = pct > 50 ? 'linear-gradient(90deg,#4f4,#8f8)' : pct > 25 ? 'linear-gradient(90deg,#ff4,#ff8)' : 'linear-gradient(90deg,#f44,#f88)';
+}
+
+function updateHUD() {
+  const alive = enemies.filter(e => e.alive).length;
+  document.getElementById('hud').innerHTML =
+    `<div class="lvl">🏰 Bosqich: ${level}</div><div class="me">👑 SIZ: ${Math.max(0, playerHP)} HP</div><div class="enemy">💀 Dushmanlar: ${alive} / ${enemies.length}</div>`;
+}
+
+// ===== G'ALABA -> KEYINGI BOSQICH =====
+function checkWin() {
+  if (enemies.some(e => e.alive)) return;
+  gameOver = true;
+  document.exitPointerLock();
+  showMessage(`🏆 ${level}-BOSQICH TUGADI! 🏆<br><span style="font-size:22px">Keyingi bosqichda dushmanlar kuchliroq va xarita murakkabroq!</span>`,
+    `<button onclick="nextLevel()">▶ ${level + 1}-bosqichga o'tish</button>`);
+}
+
+function nextLevel() {
+  level++;
+  document.getElementById('message').style.display = 'none';
+  setupLevel();
+  renderer.domElement.requestPointerLock();
+}
+
+function gameOverLose() {
+  gameOver = true;
+  document.exitPointerLock();
+  showMessage(`💀 YUTQAZDINGIZ! 💀<br><span style="font-size:22px">${level}-bosqichda botlar sizni yutdi!</span>`,
+    `<button onclick="location.reload()">🔄 Qayta boshlash</button>`);
+}
+
+function showMessage(text, btn) {
+  const m = document.getElementById('message');
+  m.innerHTML = text + '<br><br>' + btn;
+  m.style.display = 'block';
+}
+
+// ===== ANIMATSIYA =====
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.1);
+  if (gameRunning && !gameOver) {
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw);
+    let mx = 0, mz = 0;
+    if (keys['KeyW']) { mx += fx; mz += fz; }
+    if (keys['KeyS']) { mx -= fx; mz -= fz; }
+    if (keys['KeyD']) { mx += rx; mz += rz; }
+    if (keys['KeyA']) { mx -= rx; mz -= rz; }
+    const moving = mx !== 0 || mz !== 0;
+    if (moving) {
+      const l = Math.hypot(mx, mz); mx /= l; mz /= l;
+      const nx = player.pos.x + mx * player.speed * dt, nz = player.pos.z + mz * player.speed * dt;
+      if (!isColliding(nx, player.pos.z, player.radius)) player.pos.x = nx;
+      if (!isColliding(player.pos.x, nz, player.radius)) player.pos.z = nz;
+    }
+    camera.position.copy(player.pos);
+    camera.rotation.order = 'YXZ';
+    camera.rotation.y = yaw; camera.rotation.x = pitch;
+    if (shootCooldown > 0) shootCooldown--;
+
+    // qurol: yurganda tebranadi, otganda orqaga tepadi
+    const t = performance.now() / 1000;
+    recoil = Math.max(0, recoil - dt * 8);
+    gun.position.x = 0.28 + (moving ? Math.sin(t * 9) * 0.012 : 0);
+    gun.position.y = -0.26 + (moving ? Math.abs(Math.sin(t * 9)) * 0.015 : Math.sin(t * 1.5) * 0.003);
+    gun.position.z = -0.55 + recoil * 0.08;
+    gun.rotation.x = recoil * 0.12;
+
+    updateEnemies(dt); updateBullets(dt); updateHUD();
+  }
+  renderer.render(scene, camera);
+}
+</script>
+</body>
+</html>
